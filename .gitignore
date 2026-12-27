@@ -1,0 +1,9 @@
+work/
+out/
+keys/
+projectivy-backup/
+tv.conf
+tv-before.txt
+__pycache__/
+*.apk
+*.idsig

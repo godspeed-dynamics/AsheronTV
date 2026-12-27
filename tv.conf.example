@@ -1,0 +1,4 @@
+# Copy to tv.conf (stays out of git) and fill in your own TV. Network debugging has to be on in its developer options.
+ip=192.168.1.50
+mac=                 # optional: finds the TV when its address has changed
+adb=adb              # optional: another adb program

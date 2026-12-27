@@ -1,0 +1,130 @@
+package tv.rigel.home;
+
+import java.util.*;
+
+/** Builds the ships of the screensaver out of flat plates. Each corner: place, direction of its plate, colour, own light (0 or 1). */
+final class Hull {
+    static final int SIZE = 10;
+    static final int BONE = 0xb9b1ab, PALE = 0x8c8684, GREY = 0x5d585a, DARK = 0x353133, RED = 0xc0202c, HOT = 0xff3d49, WHITE = 0xfff1e6;
+    float[] v = new float[60000]; int n;
+    private final Random r;
+    Hull(long seed) { r = new Random(seed); }
+    float[] done() { return Arrays.copyOf(v, n); }
+
+    private void corner(float[] p, float x, float y, float z, int c, float own) {
+        if (n + SIZE > v.length) v = Arrays.copyOf(v, v.length * 2);
+        v[n++] = p[0]; v[n++] = p[1]; v[n++] = p[2]; v[n++] = x; v[n++] = y; v[n++] = z; v[n++] = (c >> 16 & 255) / 255f; v[n++] = (c >> 8 & 255) / 255f; v[n++] = (c & 255) / 255f; v[n++] = own;
+    }
+    /** A plate that faces away from (mx, my, mz). */
+    void face(float mx, float my, float mz, int c, float own, float[]... p) {
+        for (int i = 1; i + 1 < p.length; i++) {
+            float[] a = p[0], b = p[i], d = p[i + 1]; float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
+            float x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx, l = (float) Math.sqrt(x * x + y * y + z * z); if (l < 1e-6f) continue;
+            if (x * (a[0] - mx) + y * (a[1] - my) + z * (a[2] - mz) < 0) l = -l;
+            corner(a, x / l, y / l, z / l, c, own); corner(b, x / l, y / l, z / l, c, own); corner(d, x / l, y / l, z / l, c, own);
+        }
+    }
+    void box(float x, float y, float z, float w, float h, float d, int c, float own) {
+        float[][] p = new float[8][]; for (int i = 0; i < 8; i++) p[i] = new float[] {x + ((i & 1) == 0 ? -w : w) / 2, y + ((i & 2) == 0 ? -h : h) / 2, z + ((i & 4) == 0 ? -d : d) / 2};
+        for (int[] f : new int[][] {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}}) face(x, y, z, c, own, p[f[0]], p[f[1]], p[f[2]], p[f[3]]);
+    }
+    private static float[][] ring(float x, float[] s) {      // s: z, half width, half height, middle height; eight corners
+        float w = s[1], h = s[2], y = s[3], k = 0.52f, z = s[0];
+        return new float[][] {{x + w, y + h * k, z}, {x + w * k, y + h, z}, {x - w * k, y + h, z}, {x - w, y + h * k, z}, {x - w, y - h * k, z}, {x - w * k, y - h, z}, {x + w * k, y - h, z}, {x + w, y - h * k, z}};
+    }
+    /** A hull through a row of cross-sections, closed at both ends. */
+    void loft(float x, int c, float[]... s) {
+        for (int i = 0; i + 1 < s.length; i++) {
+            float[][] a = ring(x, s[i]), b = ring(x, s[i + 1]); float my = (s[i][3] + s[i + 1][3]) / 2, mz = (s[i][0] + s[i + 1][0]) / 2;
+            for (int k = 0; k < 8; k++) face(x, my, mz, c, 0, a[k], a[(k + 1) % 8], b[(k + 1) % 8], b[k]);
+        }
+        float[] a = s[0], b = s[s.length - 1]; face(x, a[3], a[0] + 1, c, 0, ring(x, a)); face(x, b[3], b[0] - 1, c, 0, ring(x, b));
+    }
+
+    /** Ours: a long armoured ship, ribs over a dark core, two hangars on struts. 1240 long, points to +z. */
+    static float[] warship() {
+        Hull h = new Hull(5); Random r = h.r;
+        h.loft(0, DARK, new float[] {-520, 78, 62, 0}, new float[] {-300, 92, 70, 0}, new float[] {180, 84, 62, 0}, new float[] {330, 52, 42, 0});
+        for (int i = 0; i < 17; i++) {      // the ribs, with the core showing in between
+            float z = -470 + i * 39, f = (float) Math.sin((i + 3) / 21f * Math.PI), w = 78 + 32 * f, t = 60 + 26 * f;
+            h.loft(0, i % 5 == 2 ? PALE : BONE, new float[] {z, w - 5, t - 5, 0}, new float[] {z + 5, w, t, 0}, new float[] {z + 23, w, t, 0}, new float[] {z + 28, w - 5, t - 5, 0});
+            if (i == 4 || i == 5 || i == 12) for (int s = -1; s <= 1; s += 2) h.box(s * (w + 0.5f), 0, z + 14, 3, t * 0.9f, 19, RED, 0);
+        }
+        h.loft(0, GREY, new float[] {225, 60, 46, 2}, new float[] {330, 50, 38, 2});      // the neck
+        h.loft(0, BONE, new float[] {330, 74, 40, 0}, new float[] {372, 88, 50, 0}, new float[] {470, 80, 44, -3}, new float[] {590, 48, 25, -10}, new float[] {622, 32, 13, -14});      // the head
+        h.loft(0, RED, new float[] {388, 89.5f, 51, 0}, new float[] {402, 88.8f, 50.5f, 0}); h.loft(0, RED, new float[] {410, 88.2f, 49.8f, 0}, new float[] {415, 88, 49.5f, 0});
+        h.loft(0, PALE, new float[] {360, 34, 16, 58}, new float[] {440, 26, 11, 53});
+        for (int s = -1; s <= 1; s += 2) {
+            float x = s * 176; h.loft(x, PALE, new float[] {-330, 30, 24, -22}, new float[] {-300, 40, 32, -22}, new float[] {210, 40, 32, -22}, new float[] {262, 27, 20, -22});
+            for (int i = 0; i < 9; i++) h.loft(x, BONE, new float[] {-292 + i * 55, 43, 35, -22}, new float[] {-262 + i * 55, 43, 35, -22});
+            h.box(x, -22, 262, 40, 16, 2, HOT, 1); h.box(x + s * 43.5f, -20, -40, 1.5f, 5, 440, WHITE, 1);      // the hangar mouth, its lights
+            for (int i = 0; i < 4; i++) h.box(s * 118, -14, -250 + i * 130, 100, 16, 38, GREY, 0);
+            h.loft(s * 58, GREY, new float[] {-610, 40, 40, 24}, new float[] {-560, 50, 46, 24}, new float[] {-470, 42, 40, 22}); h.loft(s * 58, GREY, new float[] {-600, 36, 30, -40}, new float[] {-550, 46, 36, -40}, new float[] {-470, 40, 34, -36});
+            h.box(s * 58, 24, -611, 48, 48, 3, WHITE, 1); h.box(s * 58, -40, -601, 42, 34, 3, HOT, 1);      // engines
+        }
+        for (int i = 0; i < 150; i++) {      // all the small stuff
+            float z = -470 + r.nextFloat() * 640, f = (float) Math.sin(((z + 470) / 39 + 3) / 21 * Math.PI), y = 60 + 26 * f; int up = r.nextInt(3) == 0 ? -1 : 1;
+            h.box((r.nextFloat() - 0.5f) * 80, up * (y + 1), z, 4 + r.nextFloat() * 16, 4 + r.nextFloat() * 12, 5 + r.nextFloat() * 26, r.nextInt(6) == 0 ? RED : r.nextBoolean() ? GREY : PALE, 0);
+        }
+        for (int i = 0; i < 110; i++) { int s = r.nextBoolean() ? 1 : -1; float z = 340 + r.nextFloat() * 130; if (i < 80) { int k = r.nextInt(17); h.box(s * (79 + 32 * (float) Math.sin((k + 3) / 21f * Math.PI)), (r.nextFloat() - 0.5f) * 50, -470 + k * 39 + 14, 2, 2, 3, WHITE, 1); } else h.box(s * 86, (r.nextFloat() - 0.5f) * 26, z, 6, 2, 3, WHITE, 1); }
+        return h.done();
+    }
+
+    /** Theirs: broken rings that turn around a spindle. part 0..2 = the rings, 3 = the spindle. Lies in the x-y plane. */
+    static float[] carrier(int part) {
+        Hull h = new Hull(20 + part); Random r = h.r;
+        if (part == 3) {
+            h.loft(0, DARK, new float[] {-330, 6, 6, 0}, new float[] {-120, 34, 34, 0}, new float[] {-40, 84, 84, 0}, new float[] {40, 84, 84, 0}, new float[] {120, 34, 34, 0}, new float[] {390, 4, 4, 0});
+            for (int i = 0; i < 6; i++) h.loft(0, GREY, new float[] {-36 + i * 13, 90, 90, 0}, new float[] {-29 + i * 13, 90, 90, 0}); h.box(0, 0, 124, 26, 26, 20, HOT, 1); h.box(0, 0, -124, 26, 26, 20, HOT, 1);
+            for (int i = 0; i < 3; i++) { double a = i * 2.094; for (int k = 0; k < 9; k++) h.box((float) Math.cos(a) * (100 + k * 46), (float) Math.sin(a) * (100 + k * 46), 0, 26, 26, 14, k % 3 == 1 ? RED : DARK, 0); }
+            return h.done();
+        }
+        float r1 = new float[] {500, 356, 226}[part], r0 = new float[] {392, 286, 176}[part], deep = new float[] {46, 34, 26}[part];
+        float[][] arcs = new float[][][] {{{0, 96}, {106, 62}, {180, 88}, {280, 66}}, {{10, 130}, {156, 74}, {244, 112}}, {{0, 150}, {170, 160}}}[part];
+        for (float[] a : arcs) {
+            int steps = Math.max(3, Math.round(a[1] / 8)); float[][] was = null;
+            for (int i = 0; i <= steps; i++) {
+                double w = Math.toRadians(a[0] + a[1] * i / steps); float c = (float) Math.cos(w), s = (float) Math.sin(w), in = (r1 - r0) * 0.16f;
+                float[][] q = {{c * r1, s * r1, -deep * 0.4f}, {c * r1, s * r1, deep * 0.4f}, {c * (r1 - in), s * (r1 - in), deep}, {c * (r0 + in), s * (r0 + in), deep}, {c * r0, s * r0, deep * 0.4f}, {c * r0, s * r0, -deep * 0.4f}, {c * (r0 + in), s * (r0 + in), -deep}, {c * (r1 - in), s * (r1 - in), -deep}};
+                float mx = c * (r0 + r1) / 2, my = s * (r0 + r1) / 2;
+                if (was != null) for (int k = 0; k < 8; k++) h.face(mx, my, 0, i % 4 == 0 ? GREY : 0x474244, 0, was[k], was[(k + 1) % 8], q[(k + 1) % 8], q[k]);
+                if (i == 0 || i == steps) { double b = w + (i == 0 ? 0.05 : -0.05); h.face((float) Math.cos(b) * (r0 + r1) / 2, (float) Math.sin(b) * (r0 + r1) / 2, 0, RED, 0, q); }
+                if (i < steps && i > 0) for (int side = -1; side <= 1; side += 2) { h.box(mx, my, side * deep, 9, 9, 3, i % 3 == 0 ? HOT : DARK, i % 3 == 0 ? 1 : 0); if (r.nextInt(2) == 0) h.box(c * (r1 - in * 2.2f), s * (r1 - in * 2.2f), side * deep, 12 + r.nextFloat() * 14, 12 + r.nextFloat() * 14, 8 + r.nextFloat() * 14, DARK, 0); }
+                was = q;
+            }
+        }
+        return h.done();
+    }
+
+    /** Our fighter: a needle with three engines. 15 long. */
+    static float[] dart() {
+        Hull h = new Hull(1); h.loft(0, BONE, new float[] {-5, 1.3f, 1.2f, 0}, new float[] {1, 1.2f, 1.1f, 0}, new float[] {4, 0.8f, 0.7f, -0.1f}, new float[] {9, 0.2f, 0.2f, -0.3f});
+        h.loft(0, 0x15181c, new float[] {-0.6f, 0.6f, 0.5f, 1}, new float[] {1.4f, 0.65f, 0.6f, 0.95f}, new float[] {3.6f, 0.3f, 0.2f, 0.6f}); h.loft(0, RED, new float[] {4.6f, 0.76f, 0.66f, -0.1f}, new float[] {5.6f, 0.66f, 0.56f, -0.14f});
+        for (int s = -1; s <= 1; s += 2) {
+            h.face(0, -5, -3, PALE, 0, new float[] {s * 1.1f, -0.2f, 1.2f}, new float[] {s * 5.6f, -0.9f, -4.4f}, new float[] {s * 5.6f, -0.9f, -6}, new float[] {s * 1.1f, -0.2f, -5});
+            h.face(0, 5, -3, GREY, 0, new float[] {s * 1.1f, -0.5f, 1.2f}, new float[] {s * 5.6f, -1.1f, -4.4f}, new float[] {s * 5.6f, -1.1f, -6}, new float[] {s * 1.1f, -0.5f, -5});
+            h.face(0, -5, -3, RED, 0, new float[] {s * 3.4f, -0.5f, -1.6f}, new float[] {s * 4.2f, -0.6f, -2.6f}, new float[] {s * 4.2f, -0.6f, -5.6f}, new float[] {s * 3.4f, -0.5f, -5.4f});
+            h.loft(s * 1.5f, GREY, new float[] {-6.2f, 0.7f, 0.7f, -0.2f}, new float[] {-1.5f, 0.8f, 0.8f, -0.2f}); h.box(s * 1.5f, -0.2f, -6.3f, 0.9f, 0.9f, 0.2f, WHITE, 1); h.box(s * 5.6f, -1, -3.4f, 0.25f, 0.25f, 4, DARK, 0);
+        }
+        h.box(0, 2.2f, -4.6f, 0.25f, 2.6f, 2.6f, RED, 0); h.loft(0, GREY, new float[] {-6.2f, 0.7f, 0.7f, 1.2f}, new float[] {-2, 0.7f, 0.6f, 1}); h.box(0, 1.2f, -6.3f, 0.9f, 0.9f, 0.2f, WHITE, 1);
+        return h.done();
+    }
+    /** Their fighter: a sickle with one red eye, nobody inside. */
+    static float[] sickle() {
+        Hull h = new Hull(2);
+        for (int s = -1; s <= 1; s += 2) for (int up = -1; up <= 1; up += 2) {
+            float[][] in = {{0, 1.1f * up, 2.6f}, {s * 3, 0.9f * up, 1.6f}, {s * 5.6f, 0.5f * up, 3.2f}, {s * 6.6f, 0, 8.2f}}, out = {{0, 0.5f * up, -3.4f}, {s * 3.6f, 0.4f * up, -2.8f}, {s * 7, 0.2f * up, 0.4f}, {s * 6.6f, 0, 8.2f}};
+            for (int i = 0; i < 3; i++) h.face(s * 3, -4 * up, 0, i == 1 ? 0x6b6567 : GREY, 0, in[i], in[i + 1], out[i + 1], out[i]);
+        }
+        h.loft(0, DARK, new float[] {-3, 0.8f, 0.7f, 0}, new float[] {0, 1.5f, 1.2f, 0}, new float[] {3, 1, 0.8f, 0}); h.box(0, 0.15f, 3.1f, 1.7f, 0.35f, 0.4f, HOT, 1); h.box(0, 0, -3.3f, 1.8f, 0.6f, 0.4f, HOT, 1);
+        return h.done();
+    }
+    static float[] planet() {
+        Hull h = new Hull(3); int a = 40, b = 26; float[][][] p = new float[b + 1][a + 1][];
+        for (int i = 0; i <= b; i++) for (int k = 0; k <= a; k++) { double u = Math.PI * i / b, w = 2 * Math.PI * k / a; p[i][k] = new float[] {(float) (Math.sin(u) * Math.cos(w)), (float) Math.cos(u), (float) (Math.sin(u) * Math.sin(w))}; }
+        int[] band = new int[b]; for (int i = 0; i < b; i++) band[i] = new int[] {0x4a2426, 0x5a2a2c, 0x413a3c, 0x532224, 0x363032}[h.r.nextInt(5)];
+        for (int i = 0; i < b; i++) for (int k = 0; k < a; k++) h.face(0, 0, 0, band[i], 0, p[i][k], p[i][k + 1], p[i + 1][k + 1], p[i + 1][k]);
+        for (int k = 0; k < 90; k++) { if (k % 23 > 19) continue; double u = k * Math.PI / 45, w = (k + 1) * Math.PI / 45; for (float[] q : new float[][] {{1.35f, 1.62f}, {1.68f, 1.76f}}) h.face(0, -9, 0, 0x4c4648, 0, new float[] {(float) Math.cos(u) * q[0], 0, (float) Math.sin(u) * q[0]}, new float[] {(float) Math.cos(u) * q[1], 0, (float) Math.sin(u) * q[1]}, new float[] {(float) Math.cos(w) * q[1], 0, (float) Math.sin(w) * q[1]}, new float[] {(float) Math.cos(w) * q[0], 0, (float) Math.sin(w) * q[0]}); }
+        return h.done();
+    }
+}

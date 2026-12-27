@@ -1,0 +1,231 @@
+package tv.rigel.home;
+
+import android.opengl.*;
+import android.util.Log;
+import java.nio.*;
+import java.util.*;
+
+/** The battle in the screensaver. Fighters really hunt each other; the camera is a person with a zoom lens who has to keep up.
+    One round: about 75 seconds of battle, the warship jumps away, seven seconds of black with the A, then everything again elsewhere. */
+final class War implements GLSurfaceView.Renderer {
+    static final float BATTLE = 76, JUMP = 7, REST = 8;
+    // for the layer on top: written here, read there
+    volatile float rest = -1, cut = 0; volatile int shot; volatile float[] blips = new float[0]; volatile float light = 0.8f;
+
+    private static final int WIDE = 0, CHASE = 1, HULL = 2, THEIRS = 3, ZOOM = 4, LEAP = 5, NONE = 6;
+    private static final class Fighter { boolean ours; float x, y, z, fx, fy, fz, ux = 0, uy = 1, uz = 0, speed, wait, burst, hp, gone; Fighter prey; float wx, wy, wz, wander; }
+    private static final class Shell { float x, y, z, vx, vy, vz, life, len; int color; Fighter at; boolean big; }
+    private static final class Missile { float x, y, z, vx, vy, vz, tx, ty, tz, age; float[] trail = new float[36 * 3]; int n; float next; }
+    private static final class Blast { float x, y, z, size, age, life; long seed; float vx, vy, vz; boolean flak; }
+    private final List<Fighter> fighters = new ArrayList<>(); private final List<Shell> shells = new ArrayList<>(); private final List<Missile> missiles = new ArrayList<>(); private final List<Blast> blasts = new ArrayList<>();
+    private Random r = new Random();
+    private long last; private float t, clock, shotT, shotLong, kick, ex, ey, ez, lx, ly, lz, zoom, zoomTo, sway, volley, turret, flak, orbit; private Fighter star; private boolean here;
+    private float ax, ay, az;                       // where their carrier is; ours is at 0, 0, 0
+    private final float[] sun = new float[3], sky = new float[3];
+
+    private static final String VERT = "#version 300 es\nlayout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec4 c; uniform mat4 model, eye; uniform float speck; out vec3 d; out vec4 k;\n"
+        + "void main() { gl_Position = eye * (model * vec4(p, 1.0)); d = mat3(model) * n; k = c; gl_PointSize = speck; }";
+    // seven shades with a dot pattern in between, as on an early-90s screen
+    private static final String FRAG = "#version 300 es\nprecision mediump float; in vec3 d; in vec4 k; uniform vec3 sun; uniform float light; out vec4 o;\n"
+        + "const float B[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);\n"
+        + "void main() { if (k.a > 0.5) { o = vec4(k.rgb * light, 1.0); return; } vec3 n = normalize(d); float s = max(dot(n, sun), 0.0) * 1.05 + max(dot(n, -sun.zxy), 0.0) * 0.22 + 0.10;\n"
+        + "ivec2 q = ivec2(gl_FragCoord.xy) & 3; float b = (B[q.y * 4 + q.x] + 0.5) / 16.0 - 0.5; s = floor(s * 7.0 + 0.5 + b * 0.8) / 7.0; o = vec4(k.rgb * s * light, 1.0); }";
+    private int program, uModel, uEye, uSun, uLight, uDot, wide, high; private final int[] vao = new int[10], vbo = new int[10], count = new int[10];
+    private static final int WAR = 0, SPIN = 1, DART = 5, SICKLE = 6, PLANET = 7, STARS = 8, FIRE = 9;
+    private final float[] fire = new float[260000]; private int f; private final FloatBuffer out = ByteBuffer.allocateDirect(fire.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final float[] model = new float[16], view = new float[16], lens = new float[16], eye = new float[16], turn = new float[16];
+
+    // ---- drawing
+
+    @Override public void onSurfaceCreated(javax.microedition.khronos.opengles.GL10 g, javax.microedition.khronos.egl.EGLConfig c) {
+        program = GLES30.glCreateProgram();
+        for (int k : new int[] {GLES30.GL_VERTEX_SHADER, GLES30.GL_FRAGMENT_SHADER}) { int s = GLES30.glCreateShader(k); GLES30.glShaderSource(s, k == GLES30.GL_VERTEX_SHADER ? VERT : FRAG); GLES30.glCompileShader(s); GLES30.glAttachShader(program, s); String e = GLES30.glGetShaderInfoLog(s); if (e != null && !e.trim().isEmpty()) Log.w("RigelHome", "shader: " + e); }
+        GLES30.glLinkProgram(program); int[] ok = new int[1]; GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, ok, 0); if (ok[0] == 0) Log.e("RigelHome", "screensaver cannot draw: " + GLES30.glGetProgramInfoLog(program)); uModel = at("model"); uEye = at("eye"); uSun = at("sun"); uLight = at("light"); uDot = at("speck");
+        GLES30.glGenVertexArrays(10, vao, 0); GLES30.glGenBuffers(10, vbo, 0);
+        mesh(WAR, Hull.warship()); for (int i = 0; i < 4; i++) mesh(SPIN + i, Hull.carrier(i)); mesh(DART, Hull.dart()); mesh(SICKLE, Hull.sickle()); mesh(PLANET, Hull.planet());
+        float[] s = new float[700 * Hull.SIZE]; Random q = new Random(9);
+        for (int i = 0; i < 700; i++) { float z = q.nextFloat() * 2 - 1, w = q.nextFloat() * 6.283f, k = (float) Math.sqrt(1 - z * z), b = 0.28f + 0.7f * q.nextFloat() * q.nextFloat(); int o = i * Hull.SIZE; s[o] = k * (float) Math.cos(w) * 50; s[o + 1] = z * 50; s[o + 2] = k * (float) Math.sin(w) * 50; s[o + 6] = b; s[o + 7] = i % 9 == 0 ? b * 0.4f : b * 0.95f; s[o + 8] = i % 9 == 0 ? b * 0.4f : b * 0.92f; s[o + 9] = 1; }
+        mesh(STARS, s); mesh(FIRE, new float[0]); last = 0; if (t == 0) battle();
+    }
+    private int at(String s) { return GLES30.glGetUniformLocation(program, s); }
+    private void mesh(int i, float[] v) {
+        GLES30.glBindVertexArray(vao[i]); GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo[i]); count[i] = v.length / Hull.SIZE;
+        if (v.length > 0) GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, v.length * 4, ByteBuffer.allocateDirect(v.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(v).position(0), GLES30.GL_STATIC_DRAW);
+        for (int k = 0; k < 3; k++) { GLES30.glEnableVertexAttribArray(k); GLES30.glVertexAttribPointer(k, k == 2 ? 4 : 3, GLES30.GL_FLOAT, false, Hull.SIZE * 4, k * 12); }
+    }
+    @Override public void onSurfaceChanged(javax.microedition.khronos.opengles.GL10 g, int w, int h) { wide = w; high = h; }
+
+    @Override public void onDrawFrame(javax.microedition.khronos.opengles.GL10 g) {
+        long now = System.nanoTime(); float dt = last == 0 ? 0.016f : Math.min(0.08f, (now - last) / 1e9f); last = now;
+        t += dt; clock += dt; shotT += dt; if (clock > BATTLE + JUMP + REST) battle();
+        boolean black = clock > BATTLE + JUMP; rest = black ? clock - BATTLE - JUMP : -1;
+        if (!black) { step(dt); direct(dt); } else { shot = NONE; orbit += dt * 0.02f; lx = ex + (float) Math.cos(orbit) * 100; ly = ey + 10; lz = ez + (float) Math.sin(orbit) * 100; zoom = 50; blips = new float[0]; }
+        GLES30.glViewport(0, 0, wide, high); GLES30.glDisable(GLES30.GL_SCISSOR_TEST); GLES30.glClearColor(0, 0, 0, 1); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT | GLES30.GL_DEPTH_BUFFER_BIT);
+        look(dt); f = 0; if (!black) burn(); out.clear(); out.put(fire, 0, f).position(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo[FIRE]); GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, Math.max(4, f * 4), out, GLES30.GL_STREAM_DRAW); count[FIRE] = f / Hull.SIZE;
+        cut = shotT < 0.22f ? 1 - shotT / 0.22f : 0;
+        if (cut <= 0) { scene(black); return; }
+        GLES30.glEnable(GLES30.GL_SCISSOR_TEST); Random q = new Random((long) (t / 0.05f)); int n = 7;      // a cut: the picture tears into strips
+        for (int i = 0; i < n; i++) { int off = q.nextFloat() < 0.3f ? 0 : Math.round((q.nextFloat() - 0.5f) * wide * 0.5f * cut); GLES30.glScissor(0, i * high / n, wide, high / n + 1); GLES30.glViewport(off, 0, wide, high); scene(black); }
+    }
+
+    private void look(float dt) {
+        kick *= (float) Math.exp(-dt * 3); sway += dt; float k = zoom / 50f, a = (0.010f + 0.03f * kick) * Math.max(0.35f, k);      // a hand that is never quite still
+        float dx = lx - ex, dy = ly - ey, dz = lz - ez, l = (float) Math.sqrt(dx * dx + dy * dy + dz * dz), sx = (float) (Math.sin(sway * 1.7) + 0.6 * Math.sin(sway * 4.3) + kick * 1.6 * Math.sin(sway * 31)), sy = (float) (Math.sin(sway * 2.1 + 1) + 0.5 * Math.sin(sway * 5.1) + kick * 1.6 * Math.sin(sway * 37));
+        Matrix.setLookAtM(view, 0, ex, ey, ez, lx + sx * a * l, ly + sy * a * l, lz + sx * a * l * 0.5f, (float) Math.sin(sway * 0.4) * 0.05f, 1, 0); Matrix.perspectiveM(lens, 0, zoom, wide / (float) high, 2, 9000); Matrix.multiplyMM(eye, 0, lens, 0, view, 0);
+    }
+
+    private void scene(boolean black) {
+        GLES30.glUseProgram(program); GLES30.glUniform3fv(uSun, 1, sun, 0); GLES30.glUniform1f(uLight, light); GLES30.glUniform1f(uDot, high / 300f);
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST);      // stars and planet: endlessly far away
+        System.arraycopy(view, 0, turn, 0, 16); turn[12] = turn[13] = turn[14] = 0; float[] far = new float[16]; Matrix.multiplyMM(far, 0, lens, 0, turn, 0); GLES30.glUniformMatrix4fv(uEye, 1, false, far, 0);
+        Matrix.setIdentityM(model, 0); put(STARS, GLES30.GL_POINTS);
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST); Matrix.translateM(model, 0, sky[0] * 1000, sky[1] * 1000, sky[2] * 1000); Matrix.rotateM(model, 0, 24, 1, 0, 0.6f); Matrix.rotateM(model, 0, t * 0.6f, 0, 1, 0); Matrix.scaleM(model, 0, 230, 230, 230); put(PLANET, GLES30.GL_TRIANGLES);
+        GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT); if (black) return;
+        GLES30.glUniformMatrix4fv(uEye, 1, false, eye, 0);
+        if (here) { Matrix.setIdentityM(model, 0); put(WAR, GLES30.GL_TRIANGLES); }
+        for (int i = 0; i < 4; i++) { Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, ax, ay, az); Matrix.rotateM(model, 0, 62, 0.35f, 1, 0.1f); if (i < 3) { Matrix.rotateM(model, 0, new float[] {4, -14, 30}[i], 1, 0.4f, 0); Matrix.rotateM(model, 0, t * new float[] {2.2f, -4, 7}[i], 0, 0, 1); } put(SPIN + i, GLES30.GL_TRIANGLES); }
+        for (Fighter a : fighters) if (a.gone <= 0) {
+            float rx = a.uy * a.fz - a.uz * a.fy, ry = a.uz * a.fx - a.ux * a.fz, rz = a.ux * a.fy - a.uy * a.fx;
+            model[0] = rx; model[1] = ry; model[2] = rz; model[3] = 0; model[4] = a.ux; model[5] = a.uy; model[6] = a.uz; model[7] = 0; model[8] = a.fx; model[9] = a.fy; model[10] = a.fz; model[11] = 0; model[12] = a.x; model[13] = a.y; model[14] = a.z; model[15] = 1; put(a.ours ? DART : SICKLE, GLES30.GL_TRIANGLES);
+        }
+        Matrix.setIdentityM(model, 0); put(FIRE, GLES30.GL_TRIANGLES);
+    }
+    private void put(int i, int how) { if (count[i] == 0) return; GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0); GLES30.glBindVertexArray(vao[i]); GLES30.glDrawArrays(how, 0, count[i]); }
+
+    // ---- everything that burns: hard edges, no glow
+
+    private void dot(float x, float y, float z, int c, float l) { fire[f] = x; fire[f + 1] = y; fire[f + 2] = z; fire[f + 3] = fire[f + 4] = fire[f + 5] = 0; fire[f + 6] = (c >> 16 & 255) / 255f * l; fire[f + 7] = (c >> 8 & 255) / 255f * l; fire[f + 8] = (c & 255) / 255f * l; fire[f + 9] = 1; f += 10; }
+    private void line(float x, float y, float z, float X, float Y, float Z, float w, float W, int c, float l) {
+        if (f + 60 > fire.length) return; float dx = X - x, dy = Y - y, dz = Z - z, vx = ex - x, vy = ey - y, vz = ez - z, nx = dy * vz - dz * vy, ny = dz * vx - dx * vz, nz = dx * vy - dy * vx, k = (float) Math.sqrt(nx * nx + ny * ny + nz * nz); if (k < 1e-4f) return;
+        float away = (float) Math.sqrt(vx * vx + vy * vy + vz * vz), min = away * zoom * 0.0000135f; w = Math.min(w, away * 0.012f); W = Math.min(W, away * 0.012f);      // nor a plank in front of the lens
+        float a = Math.max(w, min) / k, b = Math.max(W, min) / k;      // never thinner than about a pixel
+        dot(x + nx * a, y + ny * a, z + nz * a, c, l); dot(x - nx * a, y - ny * a, z - nz * a, c, l); dot(X + nx * b, Y + ny * b, Z + nz * b, c, l); dot(x - nx * a, y - ny * a, z - nz * a, c, l); dot(X - nx * b, Y - ny * b, Z - nz * b, c, l); dot(X + nx * b, Y + ny * b, Z + nz * b, c, l);
+    }
+    private void puff(float x, float y, float z, float s, int c, float l, float near, float spin, long seed) {      // a jagged flat disc that faces the camera
+        int n = 9; if (f + n * 30 > fire.length || s <= 0) return; float vx = ex - x, vy = ey - y, vz = ez - z, d = (float) Math.sqrt(vx * vx + vy * vy + vz * vz); if (d < s * 1.5f) return; x += vx / d * near; y += vy / d * near; z += vz / d * near;
+        float px = 0, py = 0, pz = 0; for (int i = 0; i <= n; i++) {
+            long h = (seed + i % n) * 2654435761L; float a = spin + i * 6.2832f / n, q = s * (0.72f + 0.28f * ((h >> 16 & 255) / 255f)), u = (float) Math.cos(a) * q, v = (float) Math.sin(a) * q;
+            float X = x + view[0] * u + view[1] * v, Y = y + view[4] * u + view[5] * v, Z = z + view[8] * u + view[9] * v; if (i > 0) { dot(x, y, z, c, l); dot(px, py, pz, c, l); dot(X, Y, Z, c, l); } px = X; py = Y; pz = Z;
+        }
+    }
+
+    private void burn() {
+        for (Fighter a : fighters) if (a.gone <= 0) { float e = a.ours ? 6.4f : 3.4f, l = (a.ours ? 9 : 6) * (0.8f + 0.4f * (float) Math.sin(t * 40 + a.wander)); line(a.x - a.fx * e, a.y - a.fy * e, a.z - a.fz * e, a.x - a.fx * (e + l), a.y - a.fy * (e + l), a.z - a.fz * (e + l), 0.9f, 0.05f, a.ours ? Hull.WHITE : Hull.HOT, 0.9f); }
+        for (Shell s : shells) { float v = s.len / (float) Math.sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz); line(s.x, s.y, s.z, s.x - s.vx * v, s.y - s.vy * v, s.z - s.vz * v, s.big ? 2.2f : 0.34f, 0.1f, s.color, 1); }
+        for (Missile m : missiles) {
+            line(m.x, m.y, m.z, m.x - m.vx * 0.05f, m.y - m.vy * 0.05f, m.z - m.vz * 0.05f, 2, 1.2f, Hull.WHITE, 1); float px = m.x - m.vx * 0.05f, py = m.y - m.vy * 0.05f, pz = m.z - m.vz * 0.05f;
+            for (int i = 0; i < Math.min(m.n, 36); i++) { int k = Math.floorMod(m.n - 1 - i, 36) * 3; float o = 1 - i / 36f; line(px, py, pz, m.trail[k], m.trail[k + 1], m.trail[k + 2], 1.8f, 1.8f, i < 4 ? Hull.HOT : Hull.PALE, i < 4 ? 1 : o * o * 0.6f); px = m.trail[k]; py = m.trail[k + 1]; pz = m.trail[k + 2]; }
+        }
+        for (Blast b : blasts) {
+            Random q = new Random(b.seed); int n = b.flak ? 1 : 6; float u = b.age / b.life;
+            for (int i = 0; i < n; i++) {
+                float w = i == 0 ? 0 : q.nextFloat() * 0.3f, v = (u - w) / (1 - w), g = b.flak ? 0 : b.size * (0.25f + 0.75f * u), x = b.x + (q.nextFloat() * 2 - 1) * g, y = b.y + (q.nextFloat() * 2 - 1) * g, z = b.z + (q.nextFloat() * 2 - 1) * g, s = b.size * (0.5f + 0.5f * q.nextFloat()); if (v < 0 || v >= 1) continue;
+                float big = s * (float) Math.sqrt(Math.min(1, v * 4)) * (v < 0.5f ? 1 : 2 - 2 * v); puff(x, y, z, big, v < 0.4f ? Hull.RED : 0x5a1a1e, 1, 0, v, b.seed + i * 11); if (v < 0.6f) puff(x, y, z, big * 0.72f * (1 - v * 0.7f), v < 0.25f ? Hull.WHITE : Hull.HOT, 1, s * 0.2f, -v, b.seed + i * 13); if (v < 0.25f) puff(x, y, z, big * 0.4f, Hull.WHITE, 1, s * 0.4f, v, b.seed + i);
+            }
+            if (!b.flak) for (int i = 0; i < 16; i++) {      // sparks and wreckage
+                float a = (q.nextFloat() * 2 - 1), w = q.nextFloat() * 6.283f, k = (float) Math.sqrt(1 - a * a), s = b.size * (2 + 5 * q.nextFloat()), X = k * (float) Math.cos(w), Y = a, Z = k * (float) Math.sin(w), o = s * u, p = s * Math.max(0, u - 0.10f);
+                if (i < 11) line(b.x + X * o, b.y + Y * o, b.z + Z * o, b.x + X * p, b.y + Y * p, b.z + Z * p, b.size * 0.035f, 0.02f, i % 3 == 0 ? Hull.WHITE : Hull.HOT, 1 - u);
+                else { float j = b.age * (5 + i), e = b.size * 0.22f; if (f + 30 < fire.length) { dot(b.x + X * o * 0.5f, b.y + Y * o * 0.5f, b.z + Z * o * 0.5f, Hull.PALE, 0.8f - 0.7f * u); dot(b.x + X * o * 0.5f + e * (float) Math.cos(j), b.y + Y * o * 0.5f + e * (float) Math.sin(j), b.z + Z * o * 0.5f, Hull.PALE, 0.8f - 0.7f * u); dot(b.x + X * o * 0.5f, b.y + Y * o * 0.5f + e * (float) Math.cos(j), b.z + Z * o * 0.5f + e * (float) Math.sin(j), Hull.GREY, 0.8f - 0.7f * u); } }
+            }
+        }
+        float j = clock - BATTLE - 4.2f; if (shot == LEAP && j > -0.5f && j < 0.55f) {      // the jump: the ship folds into a line of light
+            float w = j < 0 ? (j + 0.5f) * 2 : 1 - j / 0.55f; line(0, 0, -900 * w - 60, 0, 0, 900 * w + 60, 1 + 13 * w * w, 1 + 13 * w * w, Hull.WHITE, 1); line(0, 0, -1700 * w, 0, 0, 1700 * w, 2, 2, Hull.HOT, 1); line(0, -260 * w, 0, 0, 260 * w, 0, 3 * w, 3 * w, Hull.WHITE, 1);
+        }
+    }
+
+    // ---- the battle
+
+    private float any(float a, float b) { return a + r.nextFloat() * (b - a); }
+    private void battle() {
+        r = new Random(System.nanoTime()); clock = 0; here = true; fighters.clear(); shells.clear(); missiles.clear(); blasts.clear(); volley = 2.5f; int side = r.nextBoolean() ? 1 : -1;
+        ax = side * any(1500, 1900); ay = any(-100, 420); az = any(-200, 700); float a = any(0, 6.283f), h = any(0.25f, 0.75f); sun[0] = (float) Math.cos(a) * 0.8f; sun[1] = h; sun[2] = (float) Math.sin(a) * 0.8f; unit(sun);
+        a = any(0, 6.283f); sky[0] = (float) Math.cos(a); sky[1] = any(-0.35f, 0.3f); sky[2] = (float) Math.sin(a); unit(sky);
+        for (int i = 0; i < 46; i++) { Fighter p = new Fighter(); p.ours = i % 2 == 0; fighters.add(p); launch(p, true); }
+        cut(WIDE);
+    }
+    private static void unit(float[] v) { float l = (float) Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); for (int i = 0; i < 3; i++) v[i] /= l; }
+    private void launch(Fighter p, boolean start) {
+        p.gone = 0; p.hp = 2; p.prey = null; p.speed = any(130, 175); p.wander = any(0, 9); p.wait = any(0, 1); float[] d = {ax, ay, az}; unit(d); if (!p.ours) for (int i = 0; i < 3; i++) d[i] = -d[i];
+        if (start) { float k = p.ours ? any(0.22f, 0.5f) : any(0.5f, 0.75f); p.x = ax * k + any(-300, 300); p.y = ay * k + any(-240, 240); p.z = az * k + any(-420, 420); }
+        else if (p.ours) { float s = Math.signum(ax); p.x = s * 176; p.y = -22; p.z = 275; d[0] = s * 0.25f; d[1] = 0; d[2] = 1; unit(d); }      // out of the hangar
+        else { p.x = ax + d[0] * 540 + any(-60, 60); p.y = ay + any(-200, 200); p.z = az + d[2] * 540 + any(-200, 200); }
+        p.fx = d[0]; p.fy = d[1]; p.fz = d[2]; p.ux = 0; p.uy = 1; p.uz = 0; square(p);
+    }
+    private static void square(Fighter p) { float k = p.ux * p.fx + p.uy * p.fy + p.uz * p.fz; p.ux -= k * p.fx; p.uy -= k * p.fy; p.uz -= k * p.fz; float l = (float) Math.sqrt(p.ux * p.ux + p.uy * p.uy + p.uz * p.uz); if (l < 1e-3f) { p.ux = p.fy; p.uy = p.fz; p.uz = p.fx; square(p); return; } p.ux /= l; p.uy /= l; p.uz /= l; }
+    private Blast blast(float x, float y, float z, float size, float life, boolean flak) { Blast b = new Blast(); b.x = x; b.y = y; b.z = z; b.size = size; b.life = life; b.flak = flak; b.seed = r.nextInt(); blasts.add(b); float d = (float) Math.sqrt((x - ex) * (x - ex) + (y - ey) * (y - ey) + (z - ez) * (z - ez)); if (!flak) kick = Math.min(1.2f, kick + size * 2.2f / (d + 20)); return b; }
+    private void shell(float x, float y, float z, float vx, float vy, float vz, float life, float len, int c, Fighter at, boolean big) { Shell s = new Shell(); s.x = x; s.y = y; s.z = z; s.vx = vx; s.vy = vy; s.vz = vz; s.life = life; s.len = len; s.color = c; s.at = at; s.big = big; shells.add(s); }
+
+    private void step(float dt) {
+        for (Fighter p : fighters) {
+            if (p.gone > 0) { p.gone -= dt; if (p.gone <= 0 && (here || !p.ours)) launch(p, false); else if (p.gone <= 0) p.gone = 99; continue; }
+            if (p.prey == null || p.prey.gone > 0 || r.nextFloat() < dt * 0.06f) { p.prey = null; float best = 1e9f; for (Fighter q : fighters) if (q.ours != p.ours && q.gone <= 0) { float d = gap(p, q) * any(0.6f, 1.6f); if (d < best) { best = d; p.prey = q; } } }
+            float dx = p.fx, dy = p.fy, dz = p.fz, far = 1e9f; Fighter q = p.prey;
+            if (q != null) { far = gap(p, q); float lead = far / 700; dx = q.x + q.fx * q.speed * lead - p.x; dy = q.y + q.fy * q.speed * lead - p.y; dz = q.z + q.fz * q.speed * lead - p.z; float l = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01f; dx /= l; dy /= l; dz /= l; }
+            float aim = dx * p.fx + dy * p.fy + dz * p.fz; if (far < 45) { dx = p.ux + p.fx; dy = p.uy + p.fy; dz = p.uz + p.fz; }      // too close: pull up
+            p.wander += dt; dx += 0.35f * (float) Math.sin(p.wander * 1.3); dy += 0.35f * (float) Math.sin(p.wander * 1.7 + 2); dz += 0.35f * (float) Math.cos(p.wander * 1.1);
+            float hz = Math.max(-620, Math.min(620, p.z)), ox = p.x, oy = p.y, oz = p.z - hz, o = (float) Math.sqrt(ox * ox + oy * oy + oz * oz) + 0.01f; if (here && o < 400) { float k = (400 - o) / 90; dx += ox / o * k; dy += oy / o * k; dz += oz / o * k + 0.2f; }
+            ox = p.x - ax; oy = p.y - ay; oz = p.z - az; o = (float) Math.sqrt(ox * ox + oy * oy + oz * oz) + 0.01f; if (o < 680) { float k = (680 - o) / 90; dx += ox / o * k; dy += oy / o * k; dz += oz / o * k; }
+            ox = p.x - ax * 0.45f; oy = p.y - ay * 0.45f; oz = p.z - az * 0.45f; o = (float) Math.sqrt(ox * ox + oy * oy + oz * oz); if (o > 950) { float k = (o - 950) / 300; dx -= ox / o * k; dy -= oy / o * k; dz -= oz / o * k; }
+            float l = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.01f; dx /= l; dy /= l; dz /= l;
+            float k = Math.min(1, dt * 1.7f), tx = dx - p.fx, ty = dy - p.fy, tz = dz - p.fz; p.fx += tx * k; p.fy += ty * k; p.fz += tz * k; l = (float) Math.sqrt(p.fx * p.fx + p.fy * p.fy + p.fz * p.fz) + 1e-4f; p.fx /= l; p.fy /= l; p.fz /= l;
+            k = Math.min(1, dt * 3.2f); p.ux += (tx * 1.6f - p.ux * 0.6f) * k; p.uy += (ty * 1.6f + 0.35f - p.uy * 0.6f) * k; p.uz += (tz * 1.6f - p.uz * 0.6f) * k; square(p);      // leans into the turn
+            p.x += p.fx * p.speed * dt; p.y += p.fy * p.speed * dt; p.z += p.fz * p.speed * dt;
+            p.wait -= dt; if (aim > 0.975f && far < 480 && p.wait < -0.5f) { p.wait = any(0.9f, 1.8f); p.burst = 0.55f; }
+            if (p.burst > 0) { p.burst -= dt; if (((int) (p.burst / 0.055f)) != ((int) ((p.burst + dt) / 0.055f))) { float s = (int) (p.burst / 0.055f) % 2 == 0 ? 1 : -1, w = p.ours ? 5.6f : 2, rx = p.uy * p.fz - p.uz * p.fy, ry = p.uz * p.fx - p.ux * p.fz, rz = p.ux * p.fy - p.uy * p.fx, j = 9; shell(p.x + rx * s * w, p.y + ry * s * w, p.z + rz * s * w, p.fx * 760 + any(-j, j), p.fy * 760 + any(-j, j), p.fz * 760 + any(-j, j), 0.75f, 24, p.ours ? Hull.WHITE : Hull.HOT, q, false); } }
+        }
+        for (Iterator<Shell> i = shells.iterator(); i.hasNext();) {
+            Shell s = i.next(); s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt; s.life -= dt; Fighter q = s.at;
+            if (q != null && q.gone <= 0 && (q.x - s.x) * (q.x - s.x) + (q.y - s.y) * (q.y - s.y) + (q.z - s.z) * (q.z - s.z) < 13 * 13) { i.remove(); if (--q.hp <= 0) { q.gone = any(3, 7); blast(q.x, q.y, q.z, 15, 1.5f, false); } else blast(s.x, s.y, s.z, 2.5f, 0.3f, true); continue; }
+            if (s.life <= 0) { i.remove(); if (s.big) blast(s.x, s.y, s.z, any(9, 22), 0.6f, r.nextInt(3) > 0); }
+        }
+        float gap = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+        if (here && clock > 1) {
+            for (turret -= dt; turret < 0; turret += 0.10f) { float z = any(-420, 420), x = Math.signum(ax) * 95, y = any(30, 80), X = ax + any(-330, 330) - x, Y = ay + any(-330, 330) - y, Z = az + any(-330, 330) - z, l = (float) Math.sqrt(X * X + Y * Y + Z * Z), v = 1150 / l; if (Math.sin(t * 1.3) > -0.4) shell(x, y, z, X * v, Y * v, Z * v, (l - 60) / 1150, 60, Hull.WHITE, null, true); }
+            for (flak -= dt; flak < 0; flak += missiles.isEmpty() ? 0.07f : 0.03f) { float d = any(330, 620), w = any(-0.9f, 0.9f), e = any(-0.5f, 0.5f); blast(ax / gap * d + any(-60, 60), ay / gap * d + e * d, az / gap * d + w * d, any(9, 26), any(0.35f, 0.75f), true); }
+        }
+        volley -= dt; if (volley < 0 && here && clock < BATTLE - 1) { volley = any(5.5f, 9); for (int i = 0; i < 9; i++) { Missile m = new Missile(); double a = any(0, 6.283f); m.x = ax - ax / gap * 120; m.y = ay + (float) Math.sin(a) * 440; m.z = az + (float) Math.cos(a) * 440; m.vx = -ax / gap * 60; m.vy = (float) Math.sin(a) * 170; m.vz = (float) Math.cos(a) * 170; m.tz = any(-460, 480); m.ty = any(-40, 50); m.tx = Math.signum(ax) * 85; m.age = -any(0, 1.6f); missiles.add(m); } }
+        for (Iterator<Missile> i = missiles.iterator(); i.hasNext();) {
+            Missile m = i.next(); m.age += dt; if (m.age < 0) continue; float X = m.tx - m.x, Y = m.ty - m.y, Z = m.tz - m.z, l = (float) Math.sqrt(X * X + Y * Y + Z * Z), k = Math.min(1, dt * 1.5f), v = 330;
+            if (here || m.age < 1) { m.vx += (X / l * v - m.vx) * k; m.vy += (Y / l * v - m.vy) * k; m.vz += (Z / l * v - m.vz) * k; } m.x += m.vx * dt; m.y += m.vy * dt; m.z += m.vz * dt;
+            m.next -= dt; if (m.next < 0) { m.next = 0.07f; int o = m.n++ % 36 * 3; m.trail[o] = m.x; m.trail[o + 1] = m.y; m.trail[o + 2] = m.z; }
+            if (here && l < 640 && r.nextFloat() < dt * 0.8f || m.age > 12) { blast(m.x, m.y, m.z, 20, 1, false); i.remove(); } else if (here && l < 22) { blast(m.x, m.y, m.z, any(34, 52), 2, false); i.remove(); }
+        }
+        for (Iterator<Blast> i = blasts.iterator(); i.hasNext();) { Blast b = i.next(); b.age += dt; if (b.age >= b.life) i.remove(); }
+        if (here && clock > BATTLE + 4.2f) { here = false; kick = 1; for (Fighter p : fighters) if (p.ours) p.gone = 99; }      // they are gone, all of them
+    }
+    private static float gap(Fighter a, Fighter b) { return (float) Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+
+    // ---- the camera
+
+    private void cut(int s) {
+        shot = s; shotT = 0; shotLong = any(6.5f, 10); orbit = any(-0.5f, 0.5f); kick = 0; star = null; zoom = zoomTo = 50;
+        if (s == CHASE || s == ZOOM) { float best = 1e9f; for (Fighter p : fighters) if (p.gone <= 0 && p.prey != null && (s == ZOOM || p.ours || r.nextInt(3) == 0)) { float d = Math.abs(gap(p, p.prey) - 110) + any(0, 60); if (d < best) { best = d; star = p; } } if (star == null) { shot = WIDE; } }
+        if (shot == ZOOM) { zoom = 46; zoomTo = 46; ex = star.x * 0.6f + star.fx * 260 + any(-120, 120); ey = star.y + any(-130, 170); ez = star.z + star.fz * 260 + any(-120, 120); if (Math.abs(ex) < 330 && Math.abs(ez) < 720) ex = Math.signum(ax) * 380; }
+        place(0, true);
+        side = (r.nextBoolean() ? 1 : -1) * any(0.55f, 1.1f); high2 = any(0.35f, 0.8f); lamp();
+    }
+    private float side, high2;
+    /** As in films: every shot has its own light, from the side of the camera. */
+    private void lamp() {
+        float X = ex - lx, Z = ez - lz, l = (float) Math.sqrt(X * X + Z * Z) + 0.01f; X /= l; Z /= l; sun[0] = X * 0.8f - Z * side; sun[1] = high2; sun[2] = Z * 0.8f + X * side; unit(sun);
+    }
+    private void direct(float dt) {
+        if (clock > BATTLE && shot != LEAP) cut(LEAP);
+        else if (shot != LEAP && (shotT > shotLong || (shot == CHASE || shot == ZOOM) && star.gone > 0 && star.gone < 2.2f || (shot == CHASE || shot == ZOOM) && star.gone > 98)) { int[] mix = {WIDE, CHASE, CHASE, HULL, THEIRS, ZOOM, ZOOM, CHASE}; int s; do s = mix[r.nextInt(mix.length)]; while (s == shot); cut(s); }
+        place(dt, false); if (shot == CHASE || shot == ZOOM) lamp();
+        float[] b = new float[fighters.size() * 3]; int n = 0; for (Fighter p : fighters) if (p.gone <= 0) { b[n++] = (p.x - ax * 0.45f) / 1100; b[n++] = (p.z - az * 0.45f) / 1100; b[n++] = p.ours ? 1 : 0; } blips = Arrays.copyOf(b, n);
+    }
+    private void place(float dt, boolean now) {
+        float s = Math.signum(ax), X = 0, Y = 0, Z = 0, x = ex, y = ey, z = ez, slow = 4, u = shotT / shotLong;
+        if (shot == WIDE) { float a = orbit + shotT * 0.035f; x = -s * (420 + 60 * u) * (float) Math.cos(a) - s * 60; y = 210 + 50 * orbit; z = -900 + 500 * u + 300 * (float) Math.sin(a); X = ax * 0.42f; Y = ay * 0.35f; Z = az * 0.4f + 60; zoomTo = shotT > shotLong * 0.6f ? 30 : 56; }
+        else if (shot == CHASE) { Fighter p = star; float k = p.gone > 0 ? 0 : 1; x = p.x - p.fx * 23 + p.ux * 6; y = p.y - p.fy * 23 + p.uy * 6; z = p.z - p.fz * 23 + p.uz * 6; if (k == 0) { x = ex; y = ey; z = ez; } Fighter q = p.prey; float w = q != null && q.gone <= 0 ? 0.35f : 0; X = p.x + p.fx * 60; Y = p.y + p.fy * 60; Z = p.z + p.fz * 60; if (w > 0 && gap(p, q) < 500) { X += (q.x - X) * w; Y += (q.y - Y) * w; Z += (q.z - Z) * w; } slow = 7; zoomTo = 58; }
+        else if (shot == HULL) { x = s * (290 + 30 * orbit); y = 105 + 90 * orbit; z = 760 - 1050 * u; X = s * 90; Y = 10; Z = z - 330; zoomTo = 62; if (u > 0.62f) { X = ax * 0.6f; Y = ay * 0.6f; Z = az * 0.6f; zoomTo = 42; slow = 1.6f; } }
+        else if (shot == THEIRS) { float a = orbit * 0.6f + shotT * 0.03f; x = ax + s * 330 + 80 * (float) Math.sin(a); y = ay + 330 + 120 * orbit; z = az - 760 + 260 * u; X = ax * 0.72f; Y = ay * 0.7f; Z = az * 0.7f; zoomTo = u > 0.55f ? 24 : 54; if (u > 0.55f) { X = 0; Y = 0; Z = 0; slow = 2; } }
+        else if (shot == ZOOM) { X = star.x; Y = star.y; Z = star.z; float d = (float) Math.sqrt((X - ex) * (X - ex) + (Y - ey) * (Y - ey) + (Z - ez) * (Z - ez)); zoomTo = shotT > 1.1f ? Math.max(3.5f, Math.min(46, 3000 / (d + 20))) : 46; slow = 5; }      // finds it, then snaps in
+        else if (shot == LEAP) { x = s * (680 - 12 * shotT); y = 170; z = 620 - 20 * shotT; zoomTo = shotT > 2.4f ? 66 : 74; slow = 3; }
+        if (now) { ex = x; ey = y; ez = z; lx = X; ly = Y; lz = Z; zoom = zoomTo; return; }
+        float a = shot == CHASE ? 1 - (float) Math.exp(-dt * 6) : 1, b = 1 - (float) Math.exp(-dt * slow), c = 1 - (float) Math.exp(-dt * 7);
+        ex += (x - ex) * a; ey += (y - ey) * a; ez += (z - ez) * a; lx += (X - lx) * b; ly += (Y - ly) * b; lz += (Z - lz) * b; zoom += (zoomTo - zoom) * c;
+    }
+}

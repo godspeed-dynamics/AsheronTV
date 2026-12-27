@@ -1,0 +1,100 @@
+package tv.rigel.home;
+
+import android.content.Context;
+import android.graphics.*;
+import android.opengl.GLSurfaceView;
+import android.service.dreams.DreamService;
+import android.util.Log;
+import android.view.Choreographer;
+import android.view.View;
+import android.widget.FrameLayout;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+/** The screensaver: a space battle (War), with a small tracking scope that tells the time. Between two battles the A slams in at random places.
+    Against burn-in: mostly black, the picture never stands still, and the scope moves at every cut. */
+public final class Saver extends DreamService {
+    private GLSurfaceView space; private Top top;
+    private final Choreographer.FrameCallback beat = new Choreographer.FrameCallback() {
+        private boolean odd;
+        @Override public void doFrame(long now) { Choreographer.getInstance().postFrameCallback(this); if (odd = !odd) { space.requestRender(); top.invalidate(); } }
+    };
+
+    @Override public void onAttachedToWindow() {
+        super.onAttachedToWindow(); setInteractive(false); setFullscreen(true); War war = new War(); FrameLayout f = new FrameLayout(this); f.setBackgroundColor(Color.BLACK);
+        space = new GLSurfaceView(this); space.setEGLContextClientVersion(3);
+        space.setEGLConfigChooser((egl, display) -> {      // smooth edges if the TV can do it
+            for (int many : new int[] {android.os.Build.HARDWARE.equals("ranchu") ? 0 : 4, 0}) {      // (the emulator crashes on it)
+                javax.microedition.khronos.egl.EGLConfig[] c = new javax.microedition.khronos.egl.EGLConfig[1]; int[] n = new int[1];
+                if (egl.eglChooseConfig(display, new int[] {0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3025, 24, 0x3040, 0x40, 0x3032, many > 0 ? 1 : 0, 0x3031, many, 0x3038}, c, 1, n) && n[0] > 0) { Log.i("RigelHome", "screensaver, smoothing " + many); return c[0]; } }
+            throw new IllegalStateException("no picture format");
+        });
+        space.getHolder().setFixedSize(1280, 720); space.setRenderer(war); space.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        top = new Top(this, war); f.addView(space); f.addView(top); setContentView(f);
+    }
+    @Override public void onDreamingStarted() { super.onDreamingStarted(); Choreographer.getInstance().postFrameCallback(beat); }
+    @Override public void onDreamingStopped() { super.onDreamingStopped(); Choreographer.getInstance().removeFrameCallback(beat); if (space != null) space.onPause(); }
+
+    /** What lies on top of the battle: the scope and the A. */
+    private static final class Top extends View {
+        private static final float R = 92, POP = 2.55f;
+        private final War war; private final Bitmap logo;
+        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(), ink = new Paint(Paint.FILTER_BITMAP_FLAG), echo = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final RectF box = new RectF(); private final Rect cut = new Rect(); private final long born = System.nanoTime(), seed = born; private final Random dice = new Random();
+        private final SimpleDateFormat time = new SimpleDateFormat("h:mm a", Locale.US), day = new SimpleDateFormat("EEE d MMM", Locale.US);
+        private int inked = -1; private float sx, sy, was; private float[][] pops;
+
+        Top(Context c, War w) {
+            super(c); war = w; line.setStyle(Paint.Style.STROKE); text.setTypeface(getResources().getFont(tv.rigel.home.R.font.bold)); text.setTextAlign(Paint.Align.CENTER);
+            BitmapFactory.Options o = new BitmapFactory.Options(); o.inScaled = false; logo = BitmapFactory.decodeResource(getResources(), tv.rigel.home.R.drawable.logo, o); move();
+        }
+        private void move() { sx = dice.nextBoolean() ? 130 + dice.nextFloat() * 190 : 1790 - dice.nextFloat() * 190; sy = dice.nextBoolean() ? 125 + dice.nextFloat() * 110 : 910 - dice.nextFloat() * 110; }
+
+        @Override protected void onDraw(Canvas c) {
+            float s = getWidth() / 1920f, t = (System.nanoTime() - born) / 1e9f; c.scale(s, s); Calendar now = Calendar.getInstance(); int h = now.get(Calendar.HOUR_OF_DAY); float light = war.light = h >= 22 || h < 7 ? 0.6f : 0.85f, rest = war.rest, g = war.cut;
+            if (g > was) move(); was = g;
+            if (rest >= 0) { if (pops == null) deal(); pop(c, rest, t, light); return; } pops = null;
+            if (g > 0) { Random r = new Random((long) (t / 0.05f)); shards(c, r, 960, 540, 900, 520, g, light); if (r.nextFloat() < g) return; }
+            scope(c, sx + 9 * (float) Math.sin(t * 0.5), sy + 9 * (float) Math.cos(t * 0.37), t, light * 0.8f, now);
+        }
+
+        /** Broken rings like on the home screen; the dots are the real fighters. */
+        private void scope(Canvas c, float x, float y, float t, float light, Calendar now) {
+            c.save(); c.translate(x, y); float sec = now.get(Calendar.SECOND) + now.get(Calendar.MILLISECOND) / 1000f; int plate = dim(0xff5a5456, light), red = dim(Tile.RED, light);
+            arc(c, R, 7, t * 5, 100, plate); arc(c, R, 7, t * 5 + 110, 64, plate); arc(c, R, 7, t * 5 + 184, 80, plate); arc(c, R, 7, t * 5 + 274, 76, plate); arc(c, R - 9, 3, sec * 6 - 60, 60, red); arc(c, R * 0.5f, 2, -t * 8, 130, plate); arc(c, R * 0.5f, 2, -t * 8 + 180, 130, plate);
+            float[] b = war.blips; for (int i = 0; i + 2 < b.length; i += 3) { if (Math.hypot(b[i], b[i + 1]) > 1) continue; fill.setColor(b[i + 2] > 0 ? dim(Tile.BONE, light) : red); float X = b[i] * (R - 16), Y = b[i + 1] * (R - 16); c.drawRect(X - 2.5f, Y - 2.5f, X + 2.5f, Y + 2.5f, fill); }
+            text.setColor(dim(Tile.BONE, light)); text.setTextSize(30); c.drawText(time.format(now.getTime()), 0, R + 36, text); text.setColor(dim(Tile.GREY, light)); text.setTextSize(16); c.drawText(day.format(now.getTime()).toUpperCase(Locale.US), 0, R + 58, text); c.restore();
+        }
+        private void arc(Canvas c, float r, float wide, float start, float sweep, int color) { line.setStrokeWidth(wide); line.setColor(color); box.set(-r, -r, r, r); c.drawArc(box, start - 90, sweep, false, line); }
+
+        /** Loose splinters of the picture around a tear. */
+        private void shards(Canvas c, Random r, float x, float y, float w, float h, float g, float light) {
+            for (int i = Math.round(16 * g); i > 0; i--) {
+                float sx = x + (r.nextFloat() * 2 - 1) * w, sy = y + (r.nextFloat() * 2 - 1) * h, sw = 14 + r.nextFloat() * 150 * g, sh = 3 + r.nextInt(3) * 4;
+                fill.setColor(dim(r.nextInt(3) == 0 ? Tile.BONE : r.nextInt(2) == 0 ? Tile.RED : 0xff4a4547, light * (0.5f + 0.5f * r.nextFloat()))); c.drawRect(sx, sy, sx + sw, sy + sh, fill);
+            }
+        }
+
+        // ---- the A
+
+        private void deal() { pops = new float[3][]; for (int i = 0; i < 3; i++) { float s = 240 + dice.nextFloat() * 260; int n = 0; do pops[i] = new float[] {s * 0.65f + dice.nextFloat() * (1920 - s * 1.3f), s * 0.55f + dice.nextFloat() * (1080 - s * 1.1f), s}; while (i > 0 && Math.hypot(pops[i][0] - pops[i - 1][0], pops[i][1] - pops[i - 1][1]) < 520 && ++n < 40); } }
+        private void pop(Canvas c, float u, float t, float light) {
+            int i = (int) (u / POP); if (i > 2) return; float v = u - i * POP; float[] p = pops[i]; if (v > 2.3f) return;
+            int level = Math.round(light * 255); if (level != inked) { inked = level; ink.setColorFilter(new PorterDuffColorFilter(Color.rgb(level, level, level), PorterDuff.Mode.MULTIPLY)); echo.setColorFilter(new PorterDuffColorFilter(dim(0xffa8222b, light), PorterDuff.Mode.SRC_IN)); }
+            float g = v < 0.55f ? 1 - v / 0.55f : v > 1.9f ? (v - 1.9f) / 0.4f : 0, k = p[2] / 200, w = logo.getWidth() / 200f; Random r = new Random((long) (t / 0.055f) * 31 + seed);
+            for (int b = 0; b + 1 < Stage.CUT.length; b++) {
+                float in = Math.max(0, 1 - Math.max(0, v - b * 0.035f) / 0.2f), x = p[0] + in * in * (b % 2 == 0 ? -1500 : 1500);      // slams in from both sides
+                if (v > 1.9f && r.nextFloat() < g * 0.8f) continue;
+                if (g > 0 && r.nextFloat() < 0.3f + 0.6f * g) { float jump = (r.nextFloat() * 2 - 1) * p[2] * 0.55f * (0.25f + g); band(c, b, p[0] - jump * 0.7f, p[1], k, w, echo); x += jump; }
+                band(c, b, x, p[1], k, w, ink);
+            }
+            if (g > 0) shards(c, r, p[0], p[1], p[2] * 0.95f, p[2] * 0.5f, g, light);
+        }
+        private void band(Canvas c, int b, float x, float y, float k, float w, Paint p) {
+            cut.set(0, Math.round(Stage.CUT[b] * w), logo.getWidth(), Math.round(Stage.CUT[b + 1] * w));
+            box.set(x - 100 * k, y + (Stage.CUT[b] - 100) * k, x + 100 * k, y + (Stage.CUT[b + 1] - 100) * k); c.drawBitmap(logo, cut, box, p);
+        }
+
+        private static int dim(int color, float l) { return Color.rgb(Math.round(Color.red(color) * l), Math.round(Color.green(color) * l), Math.round(Color.blue(color) * l)); }
+    }
+}

@@ -1,0 +1,146 @@
+package tv.rigel.home;
+
+import android.content.Context;
+import android.graphics.*;
+import android.service.dreams.DreamService;
+import android.view.Choreographer;
+import android.view.View;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+/** The screensaver: a ring rolls slowly around the edge of the screen, tears apart, and the A slams in at random places. Then again,
+    from another corner. Made against burn-in: black, and nothing stays in one place for more than a few seconds. */
+public final class Saver extends DreamService {
+    @Override public void onAttachedToWindow() { super.onAttachedToWindow(); setInteractive(false); setFullscreen(true); setContentView(new Night(this)); }
+
+    private static final class Night extends View implements Choreographer.FrameCallback {
+        private static final float LAP = 60, TEAR = 1.5f, POP = 3.1f, ALL_POPS = 5 * POP, ROUND = LAP + TEAR + ALL_POPS;      // seconds
+        private static final float R = 168;                      // of the ring, on a 1920x1080 screen
+        private static final float BAR = 27;                     // pixels from one bar of the trail to the next
+        private static final int TRAIL = 26;
+        private final Bitmap logo, outer, inner;
+        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG), pic = new Paint(Paint.FILTER_BITMAP_FLAG), shade = new Paint(), fill = new Paint();
+        private final Paint ink = new Paint(Paint.FILTER_BITMAP_FLAG), echo = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final RectF box = new RectF(); private final Rect cut = new Rect();
+        private final SimpleDateFormat time = new SimpleDateFormat("h:mm", Locale.US), half = new SimpleDateFormat("a", Locale.US), day = new SimpleDateFormat("EEE d MMM", Locale.US);
+        private final long born = System.nanoTime(), seed = born;
+        private final PathMeasure way = new PathMeasure(); private final float[] at = new float[2], tan = new float[2];
+        private int round = -1, inked = -1; private float from; private boolean clockwise, odd;
+        private final float[][] pops = new float[5][];           // x, y, size
+
+        Night(Context c) {
+            super(c); setBackgroundColor(Color.BLACK); line.setStyle(Paint.Style.STROKE); text.setTypeface(getResources().getFont(tv.rigel.home.R.font.bold)); text.setTextAlign(Paint.Align.CENTER);
+            BitmapFactory.Options o = new BitmapFactory.Options(); o.inScaled = false; logo = BitmapFactory.decodeResource(getResources(), tv.rigel.home.R.drawable.logo, o);
+            outer = ring(R, 122, new float[][] {{4, 98}, {108, 60}, {174, 82}, {262, 94}}, true); inner = ring(106, 84, new float[][] {{0, 130}, {142, 70}, {224, 124}}, false);
+            shade.setShader(new LinearGradient(-R * 0.75f, -R * 0.75f, R * 0.75f, R * 0.75f, 0x00000000, 0xa0000000, Shader.TileMode.CLAMP));      // light from the top left, also while the ring turns
+        }
+
+        /** Plates with a bevelled edge, like the rings of the home screen. The light comes on top later. */
+        private static Bitmap ring(float r1, float r0, float[][] plates, boolean bars) {
+            int n = (int) Math.ceil(r1 * 2) + 4; Bitmap b = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888); Canvas c = new Canvas(b); c.translate(n / 2f, n / 2f);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG); int k = 0;
+            for (float[] a : plates) {
+                Path s = new Path(); s.arcTo(new RectF(-r1, -r1, r1, r1), a[0], a[1], true); s.arcTo(new RectF(-r0, -r0, r0, r0), a[0] + a[1], -a[1]); s.close();
+                p.setStyle(Paint.Style.FILL); p.setColor(k++ % 2 == 0 ? 0xff494446 : 0xff3a3637); c.drawPath(s, p);
+                c.save(); c.clipPath(s); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(5); p.setColor(0xff7a7476); c.drawPath(s, p); c.restore();
+            }
+            if (bars) { p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(5); p.setColor(0xff0c0b0b); for (int i = 0; i < 10; i++) { c.save(); c.rotate(24 + i * 6.4f); c.drawLine(r0 + 9, 0, r1 - 9, 0, p); c.restore(); } }
+            return b;
+        }
+
+        @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); Choreographer.getInstance().postFrameCallback(this); }
+        @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); Choreographer.getInstance().removeFrameCallback(this); }
+        @Override public void doFrame(long now) { Choreographer.getInstance().postFrameCallback(this); if (odd = !odd) invalidate(); }
+
+        /** A new round: another path, another start, other places for the A. */
+        private void deal(int n) {
+            round = n; Random r = new Random(seed + n * 7919L); float in = R + 14 + r.nextFloat() * 70, soft = 60 + r.nextFloat() * 160;
+            clockwise = r.nextBoolean(); Path p = new Path(); p.addRoundRect(in, in, 1920 - in, 1080 - in, soft, soft, clockwise ? Path.Direction.CW : Path.Direction.CCW);
+            way.setPath(p, true); from = r.nextFloat();
+            for (int i = 0; i < pops.length; i++) {
+                float s = 220 + r.nextFloat() * 300, x, y; int tries = 0;
+                do { x = s * 0.65f + r.nextFloat() * (1920 - s * 1.3f); y = s * 0.55f + r.nextFloat() * (1080 - s * 1.1f); }
+                while (i > 0 && Math.hypot(x - pops[i - 1][0], y - pops[i - 1][1]) < 520 && ++tries < 40);      // never twice in the same corner
+                pops[i] = new float[] {x, y, s};
+            }
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float t = (System.nanoTime() - born) / 1e9f; int n = (int) (t / ROUND); float u = t - n * ROUND; if (n != round) deal(n);
+            Calendar now = Calendar.getInstance(); int h = now.get(Calendar.HOUR_OF_DAY); float light = h >= 22 || h < 7 ? 0.55f : 0.8f;
+            float s = getWidth() / 1920f; c.scale(s, s);
+            if (u < LAP + TEAR) lap(c, u, t, light, now); else pop(c, u - LAP - TEAR, t, light);
+        }
+
+        // ---- the ring on its way around
+
+        private void lap(Canvas c, float u, float t, float light, Calendar now) {
+            float len = way.getLength(), gone = Math.min(u, LAP + TEAR) / LAP * len;
+            float g = u < 0.7f ? 1 - u / 0.7f : u > LAP ? 0.35f + 0.65f * (u - LAP) / TEAR : 0;      // torn when it comes and when it goes
+            float beat = u % 15; if (g == 0 && u > 10 && beat < 0.35f) g = 0.45f * (1 - beat / 0.35f);      // and a short hiccup on the way
+            float end = u > LAP ? Math.max(0, 1 - (u - LAP) / (TEAR * 0.8f)) : 1;
+            // the bars it lays down, the newest one red; they stand still and go out one after the other
+            int last = (int) Math.floor((gone - R - 12) / BAR);
+            for (int i = 0; i < TRAIL; i++) {
+                int k = last - i; if (k < 0) break; float old = (gone - R - 12 - k * BAR) / (TRAIL * BAR), l = (1 - old) * light * end; if (l <= 0.02f) continue;
+                place(k * BAR); float high = 9 + 27 * (1 - old), nx = -tan[1], ny = tan[0];
+                line.setStrokeWidth(8); line.setColor(dim(i < 3 ? Tile.RED : 0xff6a6466, l)); c.drawLine(at[0] - nx * high, at[1] - ny * high, at[0] + nx * high, at[1] + ny * high, line);
+            }
+            place(gone); float x = at[0], y = at[1];
+            if (g <= 0) { ring(c, x, y, gone, t, light, now); return; }
+            Random r = new Random((long) (t / 0.06f) * 31 + seed); int strips = 12; float high = (2 * R + 8) / strips;
+            for (int i = 0; i < strips; i++) {
+                float off = (r.nextFloat() - 0.5f) * 620 * g * g; boolean lost = r.nextFloat() < (g - 0.4f) * 1.5f; if (lost) continue;
+                c.save(); c.clipRect(0, y - R - 4 + i * high, 1920, y - R - 4 + (i + 1) * high); c.translate(off, 0); ring(c, x, y, gone, t, light, now); c.restore();
+            }
+            shards(c, r, x, y, R * 2.4f, R, g, light);
+        }
+        private void place(float d) { float len = way.getLength(); way.getPosTan((from * len + d) % len, at, tan); }
+
+        private void ring(Canvas c, float x, float y, float gone, float t, float light, Calendar now) {
+            float roll = (float) Math.toDegrees(gone / R) * (clockwise ? -1 : 1), sec = now.get(Calendar.SECOND) + now.get(Calendar.MILLISECOND) / 1000f, min = now.get(Calendar.MINUTE) + sec / 60, hour = now.get(Calendar.HOUR) + min / 60;
+            c.save(); c.translate(x, y); int a = Math.round(255 * light); pic.setAlpha(a);
+            c.save(); c.rotate(roll); c.drawBitmap(outer, -outer.getWidth() / 2f, -outer.getHeight() / 2f, pic); c.restore();      // rolls along the edge like a wheel
+            c.save(); c.rotate(-roll * 1.6f); c.drawBitmap(inner, -inner.getWidth() / 2f, -inner.getHeight() / 2f, pic); c.restore();
+            c.drawCircle(0, 0, R + 1, shade);
+            c.save(); c.rotate(roll); line.setStrokeWidth(5); line.setColor(dim(Tile.RED, light));      // the ten bars: one more every 6 seconds
+            for (int i = 0; i < 10; i++) { float f = Math.max(0, Math.min(1, sec / 6 - i)); if (f > 0) { c.save(); c.rotate(24 + i * 6.4f); c.drawLine(131, 0, 131 + 28 * f, 0, line); c.restore(); } }
+            c.restore();
+            arc(c, 114, 6, min * 6 - 70, 70, dim(Tile.RED, light)); arc(c, 77, 4, hour * 30 - 50, 50, dim(Tile.RED, light)); arc(c, 77, 4, sec * 6 - 30, 30, dim(Tile.BONE, light));
+            text.setColor(dim(Tile.BONE, light)); text.setTextSize(50); c.drawText(time.format(now.getTime()), 0, 10, text);
+            text.setColor(dim(Tile.RED, light)); text.setTextSize(17); c.drawText(half.format(now.getTime()), 0, -36, text);
+            text.setColor(dim(Tile.GREY, light)); text.setTextSize(17); c.drawText(day.format(now.getTime()).toUpperCase(Locale.US), 0, 37, text); c.restore();
+        }
+        private void arc(Canvas c, float r, float wide, float start, float sweep, int color) { line.setStrokeWidth(wide); line.setColor(color); box.set(-r, -r, r, r); c.drawArc(box, start - 90, sweep, false, line); }
+
+        /** Loose splinters of the picture around a tear. */
+        private void shards(Canvas c, Random r, float x, float y, float w, float h, float g, float light) {
+            for (int i = Math.round(16 * g); i > 0; i--) {
+                float sx = x + (r.nextFloat() * 2 - 1) * w, sy = y + (r.nextFloat() * 2 - 1) * h, sw = 14 + r.nextFloat() * 150 * g, sh = 3 + r.nextInt(3) * 4;
+                fill.setColor(dim(r.nextInt(3) == 0 ? Tile.BONE : r.nextInt(2) == 0 ? Tile.RED : 0xff4a4547, light * (0.5f + 0.5f * r.nextFloat()))); c.drawRect(sx, sy, sx + sw, sy + sh, fill);
+            }
+        }
+
+        // ---- the A
+
+        private void pop(Canvas c, float u, float t, float light) {
+            int i = Math.min(pops.length - 1, (int) (u / POP)); float v = u - i * POP; float[] p = pops[i]; if (v > 2.7f) return;      // a moment of black in between
+            int level = Math.round(light * 255); if (level != inked) { inked = level; ink.setColorFilter(new PorterDuffColorFilter(Color.rgb(level, level, level), PorterDuff.Mode.MULTIPLY)); echo.setColorFilter(new PorterDuffColorFilter(dim(0xffa8222b, light), PorterDuff.Mode.SRC_IN)); }
+            float g = v < 0.55f ? 1 - v / 0.55f : v > 2.25f ? (v - 2.25f) / 0.45f : v > 1.3f && v < 1.5f ? 0.35f : 0, k = p[2] / 200, w = logo.getWidth() / 200f;
+            Random r = new Random((long) (t / 0.055f) * 31 + seed);
+            for (int b = 0; b + 1 < Stage.CUT.length; b++) {
+                float in = Math.max(0, 1 - Math.max(0, v - b * 0.035f) / 0.2f), x = p[0] + in * in * (b % 2 == 0 ? -1500 : 1500);      // slams in from both sides
+                if (v > 2.25f && r.nextFloat() < g * 0.8f) continue;
+                if (g > 0 && r.nextFloat() < 0.3f + 0.6f * g) { float jump = (r.nextFloat() * 2 - 1) * p[2] * 0.55f * (0.25f + g); band(c, b, p[0] - jump * 0.7f, p[1], k, w, echo); x += jump; }
+                band(c, b, x, p[1], k, w, ink);
+            }
+            if (g > 0) shards(c, r, p[0], p[1], p[2] * 0.95f, p[2] * 0.5f, g, light);
+        }
+        private void band(Canvas c, int b, float x, float y, float k, float w, Paint p) {
+            cut.set(0, Math.round(Stage.CUT[b] * w), logo.getWidth(), Math.round(Stage.CUT[b + 1] * w));
+            box.set(x - 100 * k, y + (Stage.CUT[b] - 100) * k, x + 100 * k, y + (Stage.CUT[b + 1] - 100) * k); c.drawBitmap(logo, cut, box, p);
+        }
+
+        private static int dim(int color, float l) { return Color.rgb(Math.round(Color.red(color) * l), Math.round(Color.green(color) * l), Math.round(Color.blue(color) * l)); }
+    }
+}
