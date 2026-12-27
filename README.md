@@ -3,9 +3,19 @@
 Home screen for the TV "Rigel" (TCL, Android 12, 32-bit), made to replace Projectivy.
 Plain Java, no libraries, no internet access. The background is the desktop's ring clock.
 
+## Install it on a TV
+
+Get `AsheronTV-<version>-installer.zip` from the [releases](https://github.com/godspeed-dynamics/AsheronTV/releases/latest), unpack it and follow `HOW-TO-INSTALL.txt`:
+turn on debugging on the TV, then start `install.bat` (Windows) or `bash install.sh` (Mac, Linux). For Android TV and Google TV, Android 9 or newer.
+Most TVs keep their own launcher in front; the installer offers to turn that one off, and choice 2 brings it back and removes AsheronTV. Do not uninstall AsheronTV any other way while the old launcher is off.
+
+`installer/` holds these files (the work is done by `on-tv.sh`, on the TV itself), `./release.sh` builds and packs them.
+
+## Build it
+
     ./build.sh          # out/AsheronTV.apk
     cp tv.conf.example tv.conf      # once: the address of your TV
-    ./install.sh        # onto the TV, and make it the home screen
+    ./install.sh        # onto your own TV, and make it the home screen
     ./install.sh undo   # back to Projectivy
 
 Needs a JDK, Python and the Android command line tools (build-tools as `build-tools/current`, `platforms/android-31`; `ANDROID_SDK` says where). `build.sh` makes a signing key on its first run.

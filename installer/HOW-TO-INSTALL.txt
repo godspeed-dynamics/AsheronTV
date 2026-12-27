@@ -1,0 +1,45 @@
+AsheronTV on your TV
+====================
+
+You need: a TV or box with Android TV or Google TV (Android 9 or newer), and a PC
+or Mac on the same network. It takes about five minutes.
+
+1. On the TV, turn on debugging
+   - Settings > System > About: press OK on "Android TV OS build" (or "Build")
+     seven times, until it says you are a developer.
+   - Settings > System > Developer options: turn on "USB debugging" (on some TVs
+     "Network debugging" or "Wireless debugging").
+   - Settings > Network & Internet > your network: write down the IP address,
+     for example 192.168.1.50. With "Wireless debugging", use the address with
+     the port that its page shows, for example 192.168.1.50:37123.
+
+2. On the PC, unpack this whole zip and start the installer
+   - Windows:   double-click install.bat. If Windows warns about an unknown
+                publisher: More info > Run anyway.
+   - Mac/Linux: open a terminal in this folder and type:  bash install.sh
+   It gets Google's own Android tools if they are not there yet.
+
+3. Choose 1, type the address, and say yes on the TV when it asks.
+
+Most TVs keep their own launcher in front. The installer then offers to turn it
+off. It is not deleted. Things that belong to it, such as its recommendations,
+stop until you turn it on again.
+
+
+To take it off again
+--------------------
+Start the installer and choose 2. It brings the old launcher and the old
+screensaver back and then removes AsheronTV.
+
+DO NOT uninstall AsheronTV in the TV's settings while the old launcher is off:
+the TV would have no home screen. If that happened: install it again with this
+installer, then choose 2.
+
+
+Without a PC
+------------
+Copy AsheronTV.apk to the TV with a USB stick or a "send files" app and open it
+there. AsheronTV is then in the list of apps. Only some TVs let you make it the
+home screen without a PC.
+
+When you are done you can turn debugging off again.
